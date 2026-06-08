@@ -47,8 +47,15 @@ func (c *Cache) Put(gpxBytes []byte, trailSlug string) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	// At capacity, reclaim space from already-expired entries before giving up.
+	// Without this, a freshly-completed conversion is discarded (and the user
+	// told the server is busy) even when stale entries are sitting expired,
+	// waiting for the next sweep tick.
 	if len(c.entries) >= maxEntries {
-		return "", ErrCacheFull
+		c.evictExpiredLocked(time.Now())
+		if len(c.entries) >= maxEntries {
+			return "", ErrCacheFull
+		}
 	}
 
 	token, err := newToken()
@@ -99,6 +106,12 @@ func (c *Cache) sweep() {
 	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.evictExpiredLocked(now)
+}
+
+// evictExpiredLocked deletes every entry that expired at or before now.
+// The caller must hold c.mu.
+func (c *Cache) evictExpiredLocked(now time.Time) {
 	for token, e := range c.entries {
 		if now.After(e.ExpiresAt) {
 			delete(c.entries, token)

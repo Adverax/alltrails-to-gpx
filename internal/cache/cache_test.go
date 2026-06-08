@@ -87,6 +87,62 @@ func TestPut_Full(t *testing.T) {
 	}
 }
 
+// TestPut_EvictsExpiredWhenFull verifies that a Put on a full cache reclaims
+// space from already-expired entries instead of discarding the new result.
+// Fails on the pre-fix code, which returned ErrCacheFull without evicting.
+func TestPut_EvictsExpiredWhenFull(t *testing.T) {
+	c := New(time.Minute)
+
+	// Fill to capacity, then force every entry to be expired.
+	for i := 0; i < maxEntries; i++ {
+		if _, err := c.Put([]byte("<gpx/>"), "old"); err != nil {
+			t.Fatalf("Put() unexpected error at entry %d: %v", i, err)
+		}
+	}
+	past := time.Now().Add(-time.Hour)
+	c.mu.Lock()
+	for token, e := range c.entries {
+		e.ExpiresAt = past
+		c.entries[token] = e
+	}
+	c.mu.Unlock()
+
+	token, err := c.Put([]byte("<fresh/>"), "fresh")
+	if err != nil {
+		t.Fatalf("Put() on full-but-expired cache = %v, want success", err)
+	}
+	entry, err := c.Get(token)
+	if err != nil {
+		t.Fatalf("Get(new token) unexpected error: %v", err)
+	}
+	if entry.TrailSlug != "fresh" {
+		t.Errorf("TrailSlug = %q, want %q", entry.TrailSlug, "fresh")
+	}
+}
+
+// TestPut_FullOfLiveEntriesRejects confirms eviction does not sacrifice live
+// entries: a cache full of unexpired results still rejects new Puts.
+func TestPut_FullOfLiveEntriesRejects(t *testing.T) {
+	c := New(time.Hour)
+
+	for i := 0; i < maxEntries; i++ {
+		if _, err := c.Put([]byte("<gpx/>"), "live"); err != nil {
+			t.Fatalf("Put() unexpected error at entry %d: %v", i, err)
+		}
+	}
+
+	if _, err := c.Put([]byte("<gpx/>"), "live"); err != ErrCacheFull {
+		t.Errorf("Put() on full live cache = %v, want ErrCacheFull", err)
+	}
+
+	c.mu.Lock()
+	n := len(c.entries)
+	c.mu.Unlock()
+	if n != maxEntries {
+		t.Errorf("live entries after rejected Put = %d, want %d", n, maxEntries)
+	}
+}
+
 func TestSweep(t *testing.T) {
 	c := New(time.Millisecond)
 
